@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>손 관절 추적 1단계</title>
+<meta name="claude:search" content="웹캠 영상 위에 손의 21개 관절 점과 뼈대 선을 실시간으로 그리는 손 추적 페이지다. 카메라 시작 버튼을 누르고 권한을 허용하면 감지된 손 개수와 FPS가 함께 표시된다. 어두운 화면에 거울처럼 뒤집힌 웹캠 영상이 크게 깔린다. MediaPipe Hand Landmarker, hand tracking, 제스처 인식 데모.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--ink:#fff;--soft:#c9bcd6;--rose:#ff8fa3;--dusk:#8f7aa8;--line:#3a2a44}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 40px}
+h1{font:300 clamp(32px,5vw,52px)/1.05 "Inter Tight",Inter,sans-serif;margin:0 0 8px}
+p{margin:0 0 16px;color:var(--soft);max-width:70ch}
+.stage{position:relative;width:100%;aspect-ratio:4/3;max-height:72vh;background:#0e0712;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1)}
+video{opacity:.85}
+.overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px}
+.overlay[hidden]{display:none}
+.overlay div{max-width:420px}
+.msg{color:var(--soft);font-size:15px;margin-top:12px}
+button{font:600 16px Inter,sans-serif;min-height:44px;padding:10px 20px;border-radius:999px;border:0;cursor:pointer;background:var(--rose);color:#1a0f1f}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--dusk)}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+.bar{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;margin-top:16px}
+.stat{display:flex;flex-direction:column}
+.stat b{font:700 32px/1.1 "Inter Tight",sans-serif}
+.stat span{font-size:13px;color:var(--soft)}
+#state b{font-size:18px;color:var(--rose)}
+.legend{font-size:13px;color:var(--soft);margin-top:20px}
+</style>
+</head>
+<body>
+<main>
+<h1>손 관절 추적</h1>
+<p>웹캠 영상에서 손을 찾아 손목과 손가락 마디 21개 점을 그린다. 손짓으로 3D 모델을 돌리는 프로젝트의 1단계다.</p>
+
+<div class="stage">
+  <video id="video" playsinline muted></video>
+  <canvas id="canvas"></canvas>
+  <div class="overlay" id="overlay">
+    <div>
+      <button id="startButton" type="button">카메라 시작</button>
+      <div class="msg" id="overlayMessage">버튼을 누르면 카메라 권한을 묻는다. 영상은 이 브라우저 안에서만 처리된다.</div>
+    </div>
+  </div>
+</div>
+
+<div class="bar">
+  <div class="stat"><b id="handCount">0</b><span>감지된 손</span></div>
+  <div class="stat"><b id="framesPerSecond">0</b><span>FPS</span></div>
+  <div class="stat" id="state"><b id="stateText">대기 중</b><span>상태</span></div>
+  <button id="stopButton" class="ghost" type="button" disabled>카메라 끄기</button>
+</div>
+<div class="legend">분홍 점은 손가락 끝, 보라 점은 나머지 마디다. 화면은 거울처럼 좌우가 뒤집혀 있다.</div>
+</main>
+
+<script type="module">
+{
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const context = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const overlayMessage = document.getElementById('overlayMessage');
+const startButton = document.getElementById('startButton');
+const stopButton = document.getElementById('stopButton');
+const handCountElement = document.getElementById('handCount');
+const framesPerSecondElement = document.getElementById('framesPerSecond');
+const stateText = document.getElementById('stateText');
+
+const fingerTipIndices = new Set([4, 8, 12, 16, 20]);
+const handConnections = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[0,17],[17,18],[18,19],[19,20]
+];
+
+let handLandmarker = null;
+let mediaStream = null;
+let animationFrameId = 0;
+let lastVideoTime = -1;
+let frameCounter = 0;
+let lastFramesPerSecondTime = performance.now();
+
+function setState(text) { stateText.textContent = text; }
+function showOverlay(message) {
+  overlayMessage.textContent = message;
+  overlay.hidden = false;
+}
+
+function loadClassicScript(scriptUrl) {
+  return new Promise((resolve, reject) => {
+    const scriptElement = document.createElement('script');
+    scriptElement.src = scriptUrl;
+    scriptElement.onload = () => resolve();
+    scriptElement.onerror = () => reject(new Error('스크립트를 받지 못했다: ' + scriptUrl.split('/').pop()));
+    document.head.appendChild(scriptElement);
+  });
+}
+
+async function loadVisionLibrary() {
+  const failureMessages = [];
+  // 1순위: 페이지에 같이 올린 일반 스크립트 (모듈 import를 쓰지 않는다)
+  try {
+    if (!self.MediaPipeTasksVision) await loadClassicScript(new URL('vision_classic.js', location.href).href);
+    if (self.MediaPipeTasksVision?.HandLandmarker) return self.MediaPipeTasksVision;
+    failureMessages.push('로컬 스크립트에 HandLandmarker가 없음');
+  } catch (localError) {
+    failureMessages.push('로컬: ' + String(localError.message || localError));
+  }
+  // 2순위: 같은 버전을 CDN에서 모듈로 불러오기
+  try {
+    return await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+  } catch (cdnError) {
+    failureMessages.push('CDN: ' + String(cdnError.message || cdnError));
+  }
+  throw new Error(failureMessages.join(' / '));
+}
+
+async function loadHandLandmarker() {
+  setState('모델 불러오는 중');
+  const { HandLandmarker } = await loadVisionLibrary();
+  const wasmFileset = {
+    wasmLoaderPath: new URL('wasm/vision_wasm_internal.js', location.href).href,
+    wasmBinaryPath: new URL('wasm/vision_wasm_internal.wasm', location.href).href
+  };
+  const modelResponse = await fetch(new URL('hand_landmarker.task', location.href).href);
+  if (!modelResponse.ok) throw new Error('모델 파일을 받지 못했다 (' + modelResponse.status + ')');
+  const modelBuffer = new Uint8Array(await modelResponse.arrayBuffer());
+  const createOptions = delegate => ({
+    baseOptions: { modelAssetBuffer: modelBuffer, delegate },
+    runningMode: 'VIDEO',
+    numHands: 2
+  });
+  try {
+    return await HandLandmarker.createFromOptions(wasmFileset, createOptions('GPU'));
+  } catch (gpuError) {
+    console.warn('GPU 실패, CPU로 전환', gpuError);
+    return await HandLandmarker.createFromOptions(wasmFileset, createOptions('CPU'));
+  }
+}
+
+async function startCamera() {
+  startButton.disabled = true;
+  try {
+    if (!handLandmarker) handLandmarker = await loadHandLandmarker();
+  } catch (loadError) {
+    console.error(loadError);
+    setState('모델 오류');
+    showOverlay('손 추적 모델을 불러오지 못했다: ' + String(loadError.message || loadError));
+    startButton.disabled = false;
+    return;
+  }
+  setState('카메라 요청 중');
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('unsupported'), { name: 'NotFoundError' });
+    mediaStream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
+  } catch (cameraError) {
+    startButton.disabled = false;
+    if (cameraError.name === 'NotAllowedError') {
+      setState('권한 없음');
+      showOverlay('카메라를 쓸 수 없다. 권한을 허용했는데도 이 메시지가 보이면 페이지가 새로 고쳐진 뒤 다시 눌러 봐. 모바일 앱에서는 카메라가 막혀 있으니 컴퓨터 브라우저에서 열어야 한다.');
+    } else if (cameraError.name === 'NotFoundError' || cameraError.name === 'OverconstrainedError') {
+      setState('카메라 없음');
+      showOverlay('연결된 카메라를 찾지 못했다.');
+    } else {
+      setState('카메라 오류');
+      showOverlay('카메라를 켜지 못했다: ' + String(cameraError.message || cameraError.name));
+    }
+    return;
+  }
+  video.srcObject = mediaStream;
+  await video.play();
+  overlay.hidden = true;
+  stopButton.disabled = false;
+  setState('추적 중');
+  lastVideoTime = -1;
+  animationFrameId = requestAnimationFrame(detectFrame);
+}
+
+function stopCamera() {
+  cancelAnimationFrame(animationFrameId);
+  mediaStream?.getTracks().forEach(track => track.stop());
+  mediaStream = null;
+  video.srcObject = null;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  handCountElement.textContent = '0';
+  framesPerSecondElement.textContent = '0';
+  stopButton.disabled = true;
+  startButton.disabled = false;
+  setState('꺼짐');
+  showOverlay('카메라를 껐다. 다시 시작하려면 버튼을 눌러.');
+}
+
+function drawHands(landmarkSets) {
+  const width = canvas.width, height = canvas.height;
+  context.clearRect(0, 0, width, height);
+  const radius = Math.max(3, width / 220);
+  for (const landmarks of landmarkSets) {
+    context.strokeStyle = 'rgba(230,245,255,.85)';
+    context.lineWidth = Math.max(2, width / 400);
+    context.beginPath();
+    for (const [fromIndex, toIndex] of handConnections) {
+      context.moveTo(landmarks[fromIndex].x * width, landmarks[fromIndex].y * height);
+      context.lineTo(landmarks[toIndex].x * width, landmarks[toIndex].y * height);
+    }
+    context.stroke();
+    landmarks.forEach((point, pointIndex) => {
+      context.fillStyle = fingerTipIndices.has(pointIndex) ? '#ff8fa3' : '#b9a3d6';
+      context.beginPath();
+      context.arc(point.x * width, point.y * height, fingerTipIndices.has(pointIndex) ? radius * 1.5 : radius, 0, Math.PI * 2);
+      context.fill();
+    });
+  }
+}
+
+function detectFrame() {
+  if (!mediaStream) return;
+  if (video.videoWidth && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+  }
+  if (video.currentTime !== lastVideoTime && video.videoWidth) {
+    lastVideoTime = video.currentTime;
+    const result = handLandmarker.detectForVideo(video, performance.now());
+    drawHands(result.landmarks);
+    handCountElement.textContent = String(result.landmarks.length);
+    frameCounter++;
+  }
+  const now = performance.now();
+  if (now - lastFramesPerSecondTime >= 1000) {
+    framesPerSecondElement.textContent = String(Math.round(frameCounter * 1000 / (now - lastFramesPerSecondTime)));
+    frameCounter = 0;
+    lastFramesPerSecondTime = now;
+  }
+  animationFrameId = requestAnimationFrame(detectFrame);
+}
+
+startButton.addEventListener('click', startCamera);
+stopButton.addEventListener('click', stopCamera);
+}
+</script>
+</body>
+</html>

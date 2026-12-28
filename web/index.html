@@ -1,0 +1,1002 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>손짓 3D 조작 2단계</title>
+<script type="importmap">{"imports":{"three":"./three.module.min.js","three/addons/":"./addons/"}}</script>
+<meta name="claude:search" content="웹캠으로 손을 추적해 로켓 엔진 3D 모델을 손짓으로 잡고 돌리고 확대하는 페이지다. 한 손으로 쥐어 잡고 움직이면 여러 방향으로 회전하고, 두 손으로 잡으면 확대·축소와 이동, 휙 놓으면 계속 돌고 다시 쥐면 멈춘다. 금속 재질과 그림자가 있는 꽉 찬 메시 엔진 모델(GLB)을 띄우고 와이어프레임으로 바꿀 수 있으며, 자기 GLB나 STL 파일도 불러올 수 있다. 어두운 화면 가운데 엔진 모델이 있고 구석에 웹캠 미리보기가 있다. 마우스 드래그와 휠로도 조작되고 손 회전 감도 슬라이더가 있다. MediaPipe와 Three.js 제스처 3D 뷰어, Leap Motion 스타일 데모.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--ink:#fff;--soft:#c9bcd6;--rose:#ff8fa3;--dusk:#8f7aa8;--line:#3a2a44}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 40px}
+h1{font:300 clamp(32px,5vw,52px)/1.05 "Inter Tight",Inter,sans-serif;margin:0 0 8px}
+p{margin:0 0 16px;color:var(--soft);max-width:70ch}
+.stage{position:relative;width:100%;height:min(72vh,680px);min-height:380px;background:radial-gradient(ellipse at 50% 40%,#2c1a35 0%,#120a16 70%);border:1px solid var(--line);border-radius:12px;overflow:hidden;touch-action:none;cursor:grab}
+.stage:active{cursor:grabbing}
+#sceneCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.preview{position:absolute;right:12px;bottom:12px;width:min(32%,240px);aspect-ratio:4/3;border-radius:8px;overflow:hidden;border:1px solid var(--dusk);background:#0e0712}
+.preview[hidden]{display:none}
+.preview video,.preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.preview video{opacity:.7}
+.gesture{position:absolute;left:12px;top:12px;padding:6px 14px;border-radius:999px;background:rgba(26,15,31,.8);border:1px solid var(--line);font-weight:600}
+.gesture.active{border-color:var(--rose);color:var(--rose)}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:16px}
+button{font:600 16px Inter,sans-serif;min-height:44px;padding:10px 20px;border-radius:999px;border:0;cursor:pointer;background:var(--rose);color:#1a0f1f}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--dusk)}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+.stats{display:flex;flex-wrap:wrap;gap:12px 28px;margin-left:auto}
+.stat{display:flex;flex-direction:column}
+.stat b{font:700 24px/1.1 "Inter Tight",sans-serif}
+.stat span{font-size:13px;color:var(--soft)}
+#cameraMessage{color:var(--soft);font-size:14px;margin:12px 0 0;min-height:1.5em}
+.filebutton{display:inline-flex;align-items:center;font:600 16px Inter,sans-serif;min-height:44px;padding:10px 20px;border-radius:999px;border:1px solid var(--dusk);cursor:pointer}
+.filebutton:focus-within{outline:3px solid #fff}
+#modelInfo{color:var(--soft);font-size:14px}
+.guide{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:24px}
+.guide div{border-top:2px solid var(--dusk);padding-top:8px}
+.guide b{display:block;color:var(--rose)}
+.guide span{color:var(--soft);font-size:15px}
+.hint{margin:0 0 12px;padding:10px 14px;border-left:3px solid var(--rose);background:rgba(255,143,163,.08);border-radius:4px}
+.hint b{color:var(--rose)}
+.slider{display:flex;flex-direction:column;gap:2px;font-size:14px;color:var(--soft);min-width:200px}
+.slider output{color:var(--ink);font-weight:600}
+.slider select{min-height:44px;font:16px Inter,sans-serif;background:var(--bg);color:var(--ink);border:1px solid var(--dusk);border-radius:8px;padding:0 8px}
+.guide[hidden]{display:none}
+.slider input{width:100%;min-height:32px;accent-color:var(--rose)}
+</style>
+</head>
+<body>
+<main>
+<h1>손짓으로 엔진 돌리기</h1>
+<p>1단계에서 만든 손 관절 추적 위에 3D 로켓 엔진 모델을 붙였다. 엄지와 검지를 집어 모델을 잡고, 손을 움직여 돌린다.</p>
+
+<div class="hint" id="hintText"><b>손을 쥐어서(주먹이나 집기) 잡고, 쥔 채 움직이면 여러 방향으로 돈다.</b> 다른 손도 쥐어서 넣으면 두 손 간격으로 확대·축소, 두 손을 같이 옮기면 이동한다. 쥔 손을 휙 던지듯 펴면 계속 돌고, 다시 쥐면 잡혀서 멈춘다.</div>
+<div class="stage" id="stage">
+  <canvas id="sceneCanvas"></canvas>
+  <div class="gesture" id="gestureLabel">마우스로 드래그해도 돌아간다</div>
+  <div class="preview" id="preview" hidden>
+    <video id="video" playsinline muted></video>
+    <canvas id="landmarkCanvas"></canvas>
+  </div>
+</div>
+
+<div class="bar">
+  <button id="startButton" type="button">카메라 시작</button>
+  <button id="stopButton" class="ghost" type="button" disabled>카메라 끄기</button>
+  <button id="wireframeButton" class="ghost" type="button" aria-pressed="false">와이어프레임으로 보기</button>
+  <button id="resetButton" class="ghost" type="button">자세 초기화</button>
+  <label class="ghost filebutton" for="modelFileInput">내 모델 불러오기</label>
+  <input id="modelFileInput" type="file" accept=".glb,.gltf,.stl" hidden>
+  <label class="slider" for="gestureModeSelect">조작 방식
+    <select id="gestureModeSelect">
+      <option value="subtitle" selected>영상 자막 방식</option>
+      <option value="openHand">펼친 손 손목 비틀기</option>
+      <option value="pinch">집기 (이전 방식)</option>
+    </select>
+  </label>
+  <label class="slider" for="sensitivitySlider">회전 감도 <output id="sensitivityValue">1.00배</output>
+    <input id="sensitivitySlider" type="range" min="0.25" max="2" step="0.05" value="1">
+  </label>
+  <div class="stats">
+    <div class="stat"><b id="handCount">0</b><span>감지된 손</span></div>
+    <div class="stat"><b id="framesPerSecond">0</b><span>FPS</span></div>
+    <div class="stat"><b id="scaleText">1.00</b><span>배율</span></div>
+  </div>
+</div>
+<div id="cameraMessage" role="status"></div>
+<div id="modelInfo">모델: 불러오는 중</div>
+
+<div class="guide" id="subtitleGuide">
+  <div><b>잡기</b><span>주먹을 쥐거나 엄지와 검지를 집으면 모델을 잡는다.</span></div>
+  <div><b>잡고 돌리기</b><span>쥔 채 손을 옮기면 좌우·앞뒤로, 손목을 비틀면 화면 안에서 돈다.</span></div>
+  <div><b>다른 손 넣기 = 확대·축소와 이동</b><span>두 손을 다 쥐고 벌리면 커지고 모으면 작아진다. 두 손을 같이 옮기면 화면에서 이동한다.</span></div>
+  <div><b>돌려서 던지고 잡기</b><span>쥔 손을 빠르게 움직이며 펴면 계속 돈다. 다시 쥐면 그 자리에서 멈춘다.</span></div>
+</div>
+<div class="guide" id="openHandGuide" hidden>
+  <div><b>두 손 펴기 = 조작 시작</b><span>두 손 다 다섯 손가락이 보이게 펴서 카메라 앞에 든다.</span></div>
+  <div><b>오른손 손목 비틀기 = 회전</b><span>손목을 돌리면 그 방향으로 돈다. 좌우로 꺾으면 좌우 회전, 앞뒤로 꺾으면 앞뒤 회전, 손바닥을 돌리면 화면 안에서 회전.</span></div>
+  <div><b>휙 비틀기 = 돌리기, 주먹 = 멈추기</b><span>빠르게 비틀고 놓으면 계속 돌고, 오른손 주먹을 쥐면 그 자리에서 잡힌다.</span></div>
+  <div><b>왼손 = 기준, 이동, 확대</b><span>왼손을 움직이면 모델이 따라 움직이고, 카메라 쪽으로 내밀면 커지고 빼면 작아진다. 왼손 주먹은 고정.</span></div>
+</div>
+<div class="guide" id="pinchGuide" hidden>
+  <div><b>집기 = 잡기</b><span>엄지 끝과 검지 끝을 맞대면 모델을 잡는다.</span></div>
+  <div><b>잡고 움직이기 = 회전</b><span>집은 채로 손을 옆이나 위아래로 옮기면 회전.</span></div>
+  <div><b>두 손으로 집기 = 확대·축소</b><span>양손을 모두 집은 채 벌리면 커지고 모으면 작아진다.</span></div>
+  <div><b>손 펴기 = 놓기</b><span>손가락을 떼면 놓고, 돌던 힘이 서서히 줄어든다.</span></div>
+</div>
+</main>
+
+<script type="module">
+{
+const stage = document.getElementById('stage');
+const sceneCanvas = document.getElementById('sceneCanvas');
+const gestureLabel = document.getElementById('gestureLabel');
+const preview = document.getElementById('preview');
+const video = document.getElementById('video');
+const landmarkCanvas = document.getElementById('landmarkCanvas');
+const landmarkContext = landmarkCanvas.getContext('2d');
+const startButton = document.getElementById('startButton');
+const stopButton = document.getElementById('stopButton');
+const wireframeButton = document.getElementById('wireframeButton');
+const resetButton = document.getElementById('resetButton');
+const handCountElement = document.getElementById('handCount');
+const framesPerSecondElement = document.getElementById('framesPerSecond');
+const scaleText = document.getElementById('scaleText');
+const cameraMessage = document.getElementById('cameraMessage');
+const sensitivitySlider = document.getElementById('sensitivitySlider');
+const gestureModeSelect = document.getElementById('gestureModeSelect');
+const hintText = document.getElementById('hintText');
+const modeGuides = {
+  subtitle: document.getElementById('subtitleGuide'),
+  openHand: document.getElementById('openHandGuide'),
+  pinch: document.getElementById('pinchGuide')
+};
+const modeHints = {
+  subtitle: hintText.innerHTML,
+  openHand: '두 손을 다섯 손가락 다 펴서 든다. <b>왼손은 기준으로 두고, 오른손 손목을 비틀면 모델이 돈다.</b> 오른손 주먹은 멈춤, 왼손을 움직이면 이동, 내밀면 확대.',
+  pinch: '엄지와 검지를 집어 잡고, <b>잡은 채 손을 옆이나 위아래로 움직이면 회전</b>한다. 손을 펴면 놓는다.'
+};
+function applyGestureMode() {
+  const mode = gestureModeSelect.value;
+  hintText.innerHTML = modeHints[mode];
+  for (const [guideMode, guideElement] of Object.entries(modeGuides)) guideElement.hidden = guideMode !== mode;
+  try { handGrabState.clear(); openHandState.clear(); trackedHands.length = 0; twoHandGrab = null; } catch { /* 아직 초기화 전 */ }
+}
+gestureModeSelect.addEventListener('change', applyGestureMode);
+const sensitivityValue = document.getElementById('sensitivityValue');
+function showSensitivity() { sensitivityValue.textContent = Number(sensitivitySlider.value).toFixed(2) + '배'; }
+sensitivitySlider.addEventListener('input', showSensitivity);
+showSensitivity();
+
+const handConnections = [
+  [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]
+];
+const pinchStartRatio = 0.3;      // 이보다 가까우면 집기 시작
+const pinchReleaseRatio = 0.55;   // 이보다 멀어져야 놓기 (히스테리시스)
+const pinchStartFrames = 2;       // 연속 프레임 수만큼 집혀 있어야 잡기
+const pinchReleaseFrames = 3;     // 연속 프레임 수만큼 펴져 있어야 놓기
+const pointSmoothingFactor = 0.35; // 손 좌표 지수 이동 평균 비율 (작을수록 부드럽다)
+const rotationDeadZone = 0.006;   // 이보다 작은 손 이동은 무시
+const zoomDeadZone = 0.03;        // 양손 간격 비율이 이만큼 변해야 확대·축소
+const zoomExponent = 0.6;         // 1보다 작을수록 확대·축소가 완만하다
+const mouseRotationSensitivity = 5;
+const baseHandRotationSensitivity = 2.5;
+const minimumScale = 0.4;
+const maximumScale = 3;
+
+const THREE = await import(new URL('three.module.min.js', location.href).href);
+
+// ---------- 3D 장면 ----------
+const renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+camera.position.set(0, 0.6, 9);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xe6dcff, 0x1a0f1f, 0.9));
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+keyLight.position.set(4, 6, 5);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0xff8fa3, 1.4);
+rimLight.position.set(-5, -2, -4);
+scene.add(rimLight);
+
+const grid = new THREE.GridHelper(14, 28, 0x5a4468, 0x2e2036);
+grid.position.y = -3.2;
+scene.add(grid);
+const shadowGround = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.ShadowMaterial({ opacity: 0.45 }));
+shadowGround.rotation.x = -Math.PI / 2;
+shadowGround.position.y = -3.19;
+shadowGround.receiveShadow = true;
+scene.add(shadowGround);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+Object.assign(keyLight.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 30 });
+keyLight.shadow.bias = -0.0005;
+
+// 금속이 비칠 실내 환경 조명
+import('three/addons/environments/RoomEnvironment.js').then(({ RoomEnvironment }) => {
+  const environmentGenerator = new THREE.PMREMGenerator(renderer);
+  scene.environment = environmentGenerator.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+}).catch(error => console.warn('환경 조명 실패', error));
+
+const allMaterials = [];
+function makeMaterial(color, metalness, roughness, options = {}) {
+  const material = new THREE.MeshStandardMaterial({ color, metalness, roughness, ...options });
+  allMaterials.push(material);
+  return material;
+}
+
+function createEngineModel() {
+  const engine = new THREE.Group();
+  const copperMaterial = makeMaterial(0xc87a4f, 0.85, 0.32, { side: THREE.DoubleSide });
+  const steelMaterial = makeMaterial(0xb8bcc6, 0.9, 0.28);
+  const darkMaterial = makeMaterial(0x3b3442, 0.7, 0.45);
+  const accentMaterial = makeMaterial(0xff8fa3, 0.4, 0.4);
+
+  // 노즐: 목에서 출구까지 종 모양 곡선
+  const nozzleProfile = [];
+  for (let step = 0; step <= 24; step++) {
+    const progress = step / 24;
+    const radius = 0.34 + 0.98 * Math.pow(progress, 0.62);
+    nozzleProfile.push(new THREE.Vector2(radius, -progress * 2.6));
+  }
+  const nozzle = new THREE.Mesh(new THREE.LatheGeometry(nozzleProfile, 64), copperMaterial);
+  engine.add(nozzle);
+
+  // 노즐 냉각 링
+  [0.35, 0.8, 1.35, 1.95, 2.55].forEach(depth => {
+    const progress = depth / 2.6;
+    const radius = 0.34 + 0.98 * Math.pow(progress, 0.62);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.02, 0.035, 10, 64), steelMaterial);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = -depth;
+    engine.add(ring);
+  });
+
+  // 수렴부와 연소실, 위쪽 돔
+  const chamberProfile = [
+    new THREE.Vector2(0.34, 0), new THREE.Vector2(0.42, 0.18), new THREE.Vector2(0.56, 0.42),
+    new THREE.Vector2(0.62, 0.6), new THREE.Vector2(0.62, 1.5), new THREE.Vector2(0.58, 1.68),
+    new THREE.Vector2(0.44, 1.86), new THREE.Vector2(0.2, 1.96), new THREE.Vector2(0.001, 1.98)
+  ];
+  const chamber = new THREE.Mesh(new THREE.LatheGeometry(chamberProfile, 64), steelMaterial);
+  engine.add(chamber);
+
+  // 인젝터 매니폴드
+  const manifold = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.09, 14, 64), darkMaterial);
+  manifold.rotation.x = Math.PI / 2;
+  manifold.position.y = 1.5;
+  engine.add(manifold);
+
+  // 짐벌 마운트
+  const gimbalBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 0.35, 32), darkMaterial);
+  gimbalBase.position.y = 2.15;
+  engine.add(gimbalBase);
+  const gimbalBlock = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.18, 0.7), steelMaterial);
+  gimbalBlock.position.y = 2.42;
+  engine.add(gimbalBlock);
+
+  // 터보펌프
+  const turbopump = new THREE.Group();
+  const pumpHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.9, 32), steelMaterial);
+  turbopump.add(pumpHousing);
+  const pumpInlet = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.3, 32), darkMaterial);
+  pumpInlet.position.y = 0.6;
+  turbopump.add(pumpInlet);
+  const turbineCasing = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.11, 12, 40), accentMaterial);
+  turbineCasing.rotation.x = Math.PI / 2;
+  turbineCasing.position.y = -0.45;
+  turbopump.add(turbineCasing);
+  turbopump.position.set(1.15, 1.25, 0.2);
+  engine.add(turbopump);
+
+  // 배기관: 터빈에서 노즐 옆으로
+  const exhaustCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(1.15, 0.75, 0.2), new THREE.Vector3(1.25, 0.1, 0.25),
+    new THREE.Vector3(1.05, -0.9, 0.3), new THREE.Vector3(0.95, -1.5, 0.35)
+  ]);
+  engine.add(new THREE.Mesh(new THREE.TubeGeometry(exhaustCurve, 40, 0.09, 12), darkMaterial));
+
+  // 추진제 배관: 펌프에서 매니폴드로
+  const feedLineCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(1.15, 1.7, 0.2), new THREE.Vector3(1.0, 2.0, 0.0),
+    new THREE.Vector3(0.55, 1.95, -0.35), new THREE.Vector3(0.3, 1.55, -0.62)
+  ]);
+  engine.add(new THREE.Mesh(new THREE.TubeGeometry(feedLineCurve, 40, 0.07, 12), copperMaterial));
+  const secondFeedLineCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.2, 2.3, 0.0), new THREE.Vector3(-0.8, 2.1, 0.3),
+    new THREE.Vector3(-0.9, 1.7, 0.4), new THREE.Vector3(-0.62, 1.5, 0.2)
+  ]);
+  engine.add(new THREE.Mesh(new THREE.TubeGeometry(secondFeedLineCurve, 40, 0.07, 12), copperMaterial));
+
+  engine.position.y = 0.2;
+  return engine;
+}
+
+const pivot = new THREE.Group();
+scene.add(pivot);
+const modelInfo = document.getElementById('modelInfo');
+const modelFileInput = document.getElementById('modelFileInput');
+
+// 피벗에 모델을 바꿔 끼운다: 가운데로 옮기고 높이 5 정도로 맞춘다
+function showModel(model, description) {
+  while (pivot.children.length) pivot.remove(pivot.children[0]);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const fitScale = 5 / Math.max(size.x, size.y, size.z, 0.0001);
+  const holder = new THREE.Group();
+  model.position.sub(center);
+  holder.add(model);
+  holder.scale.setScalar(fitScale);
+  holder.position.y = 0.2;
+  pivot.add(holder);
+  allMaterials.length = 0;
+  const wireframeOn = wireframeButton.getAttribute('aria-pressed') === 'true';
+  model.traverse(object => {
+    if (!object.isMesh) return;
+    object.castShadow = true;
+    object.receiveShadow = true;
+    for (const material of [object.material].flat()) {
+      if (!allMaterials.includes(material)) allMaterials.push(material);
+      material.wireframe = wireframeOn;
+    }
+  });
+  modelInfo.textContent = '모델: ' + description;
+}
+
+async function loadGltfBuffer(arrayBuffer) {
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+  return new Promise((resolve, reject) => new GLTFLoader().parse(arrayBuffer, '', gltf => resolve(gltf.scene), reject));
+}
+
+// 처음에는 절차적 모델을 보여 주고, 메시 파일(engine.glb)이 오면 바꾼다
+showModel(createEngineModel(), '임시 형상 (메시 불러오는 중)');
+fetch(new URL('engine.glb', location.href).href)
+  .then(response => { if (!response.ok) throw new Error('engine.glb ' + response.status); return response.arrayBuffer(); })
+  .then(loadGltfBuffer)
+  .then(model => showModel(model, '로켓 엔진 메시 (engine.glb, 직접 만든 원본, 부품 112개)'))
+  .catch(error => {
+    console.error(error);
+    modelInfo.textContent = '모델: 메시 파일을 못 불러와서 임시 형상을 보여 주는 중 (' + String(error.message || error) + ')';
+  });
+
+modelFileInput.addEventListener('change', async () => {
+  const file = modelFileInput.files?.[0];
+  if (!file) return;
+  modelInfo.textContent = '모델: ' + file.name + ' 불러오는 중';
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    let model;
+    if (/\.stl$/i.test(file.name)) {
+      const { STLLoader } = await import('three/addons/loaders/STLLoader.js');
+      const geometry = new STLLoader().parse(arrayBuffer);
+      geometry.computeVertexNormals();
+      model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xc9ccd3, metalness: 1, roughness: 0.3 }));
+    } else {
+      model = await loadGltfBuffer(arrayBuffer);
+    }
+    showModel(model, file.name);
+  } catch (error) {
+    console.error(error);
+    modelInfo.textContent = '모델: ' + file.name + ' 을(를) 읽지 못했다 (' + String(error.message || error) + ')';
+  }
+  modelFileInput.value = '';
+});
+
+const initialRotationX = 0.25;
+const initialRotationY = -0.5;
+const modelState = {
+  rotationX: initialRotationX, rotationY: initialRotationY, rotationZ: 0,
+  velocityZ: 0, positionX: 0, positionY: 0,
+  velocityX: 0, velocityY: 0, scale: 1
+};
+
+function resizeRenderer() {
+  const width = stage.clientWidth, height = stage.clientHeight;
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+}
+const stageResizeObserver = new ResizeObserver(resizeRenderer);
+stageResizeObserver.observe(stage);
+resizeRenderer();
+
+// ---------- 마우스 / 터치 조작 ----------
+let pointerDragging = false;
+let lastPointerX = 0, lastPointerY = 0;
+stage.addEventListener('pointerdown', event => {
+  pointerDragging = true;
+  lastPointerX = event.clientX; lastPointerY = event.clientY;
+  stage.setPointerCapture(event.pointerId);
+});
+stage.addEventListener('pointermove', event => {
+  if (!pointerDragging) return;
+  const deltaX = (event.clientX - lastPointerX) / stage.clientWidth;
+  const deltaY = (event.clientY - lastPointerY) / stage.clientHeight;
+  lastPointerX = event.clientX; lastPointerY = event.clientY;
+  applyRotationDelta(deltaX, deltaY);
+});
+const endPointerDrag = () => { pointerDragging = false; };
+stage.addEventListener('pointerup', endPointerDrag);
+stage.addEventListener('pointercancel', endPointerDrag);
+stage.addEventListener('wheel', event => {
+  event.preventDefault();
+  setScale(modelState.scale * Math.exp(-event.deltaY * 0.0015));
+}, { passive: false });
+
+function applyRotationDelta(deltaX, deltaY, sensitivity = mouseRotationSensitivity) {
+  modelState.rotationY += deltaX * sensitivity;
+  modelState.rotationX += deltaY * sensitivity;
+  modelState.rotationX = Math.max(-1.4, Math.min(1.4, modelState.rotationX));
+  modelState.velocityY = deltaX * sensitivity;
+  modelState.velocityX = deltaY * sensitivity;
+}
+function setScale(nextScale) {
+  modelState.scale = Math.max(minimumScale, Math.min(maximumScale, nextScale));
+  scaleText.textContent = modelState.scale.toFixed(2);
+}
+
+wireframeButton.addEventListener('click', () => {
+  const wireframeOn = wireframeButton.getAttribute('aria-pressed') !== 'true';
+  wireframeButton.setAttribute('aria-pressed', String(wireframeOn));
+  wireframeButton.textContent = wireframeOn ? '솔리드로 보기' : '와이어프레임으로 보기';
+  allMaterials.forEach(material => { material.wireframe = wireframeOn; });
+});
+resetButton.addEventListener('click', () => {
+  Object.assign(modelState, { rotationX: initialRotationX, rotationY: initialRotationY, rotationZ: 0, velocityX: 0, velocityY: 0, velocityZ: 0, positionX: 0, positionY: 0 });
+  setScale(1);
+});
+
+// ---------- 손 추적 ----------
+let handLandmarker = null;
+let mediaStream = null;
+let lastVideoTime = -1;
+let frameCounter = 0;
+let lastFramesPerSecondTime = performance.now();
+const handGrabState = new Map(); // 손 순서별 집기 상태와 직전 위치
+let twoHandStart = null;
+
+function setGesture(text, active) {
+  gestureLabel.textContent = text;
+  gestureLabel.classList.toggle('active', Boolean(active));
+}
+
+function loadClassicScript(scriptUrl) {
+  return new Promise((resolve, reject) => {
+    const scriptElement = document.createElement('script');
+    scriptElement.src = scriptUrl;
+    scriptElement.onload = () => resolve();
+    scriptElement.onerror = () => reject(new Error('스크립트를 받지 못했다: ' + scriptUrl.split('/').pop()));
+    document.head.appendChild(scriptElement);
+  });
+}
+
+async function loadVisionLibrary() {
+  const failureMessages = [];
+  // 1순위: 페이지에 같이 올린 일반 스크립트 (모듈 import를 쓰지 않는다)
+  try {
+    if (!self.MediaPipeTasksVision) await loadClassicScript(new URL('vision_classic.js', location.href).href);
+    if (self.MediaPipeTasksVision?.HandLandmarker) return self.MediaPipeTasksVision;
+    failureMessages.push('로컬 스크립트에 HandLandmarker가 없음');
+  } catch (localError) {
+    failureMessages.push('로컬: ' + String(localError.message || localError));
+  }
+  // 2순위: 같은 버전을 CDN에서 모듈로 불러오기
+  try {
+    return await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+  } catch (cdnError) {
+    failureMessages.push('CDN: ' + String(cdnError.message || cdnError));
+  }
+  throw new Error(failureMessages.join(' / '));
+}
+
+async function loadHandLandmarker() {
+  const { HandLandmarker } = await loadVisionLibrary();
+  const wasmFileset = {
+    wasmLoaderPath: new URL('wasm/vision_wasm_internal.js', location.href).href,
+    wasmBinaryPath: new URL('wasm/vision_wasm_internal.wasm', location.href).href
+  };
+  const modelResponse = await fetch(new URL('hand_landmarker.task', location.href).href);
+  if (!modelResponse.ok) throw new Error('모델 파일을 받지 못했다 (' + modelResponse.status + ')');
+  const modelBuffer = new Uint8Array(await modelResponse.arrayBuffer());
+  const createOptions = delegate => ({
+    baseOptions: { modelAssetBuffer: modelBuffer, delegate },
+    runningMode: 'VIDEO',
+    numHands: 2
+  });
+  try {
+    return await HandLandmarker.createFromOptions(wasmFileset, createOptions('GPU'));
+  } catch (gpuError) {
+    console.warn('GPU 실패, CPU로 전환', gpuError);
+    return await HandLandmarker.createFromOptions(wasmFileset, createOptions('CPU'));
+  }
+}
+
+async function startCamera() {
+  startButton.disabled = true;
+  cameraMessage.textContent = '손 추적 모델 불러오는 중';
+  try {
+    if (!handLandmarker) handLandmarker = await loadHandLandmarker();
+  } catch (loadError) {
+    console.error(loadError);
+    cameraMessage.textContent = '손 추적 모델을 불러오지 못했다: ' + String(loadError.message || loadError);
+    startButton.disabled = false;
+    return;
+  }
+  cameraMessage.textContent = '카메라 요청 중';
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('unsupported'), { name: 'NotFoundError' });
+    mediaStream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
+  } catch (cameraError) {
+    startButton.disabled = false;
+    if (cameraError.name === 'NotAllowedError') {
+      cameraMessage.textContent = '카메라를 쓸 수 없다. 방금 권한을 허용했다면 페이지가 새로 고쳐진 뒤 다시 눌러 봐. 모바일 앱에서는 카메라가 막혀 있으니 컴퓨터 브라우저에서 열어야 한다. 마우스 조작은 그대로 된다.';
+    } else if (cameraError.name === 'NotFoundError' || cameraError.name === 'OverconstrainedError') {
+      cameraMessage.textContent = '연결된 카메라를 찾지 못했다. 마우스 드래그와 휠로 조작할 수 있다.';
+    } else {
+      cameraMessage.textContent = '카메라를 켜지 못했다: ' + String(cameraError.message || cameraError.name);
+    }
+    return;
+  }
+  video.srcObject = mediaStream;
+  await video.play();
+  preview.hidden = false;
+  stopButton.disabled = false;
+  cameraMessage.textContent = '카메라 켜짐. 화면 앞에서 엄지와 검지를 집어 봐.';
+  lastVideoTime = -1;
+  setGesture('손을 보여 줘', false);
+}
+
+function stopCamera() {
+  mediaStream?.getTracks().forEach(track => track.stop());
+  mediaStream = null;
+  video.srcObject = null;
+  preview.hidden = true;
+  handGrabState.clear();
+  openHandState.clear();
+  trackedHands.length = 0;
+  twoHandGrab = null;
+  twoHandStart = null;
+  handCountElement.textContent = '0';
+  framesPerSecondElement.textContent = '0';
+  stopButton.disabled = true;
+  startButton.disabled = false;
+  cameraMessage.textContent = '카메라를 껐다.';
+  setGesture('마우스로 드래그해도 돌아간다', false);
+}
+
+function distanceBetween(firstPoint, secondPoint) {
+  return Math.hypot(firstPoint.x - secondPoint.x, firstPoint.y - secondPoint.y);
+}
+
+function currentHandRotationSensitivity() {
+  return baseHandRotationSensitivity * Number(sensitivitySlider.value);
+}
+
+function readHand(landmarks, handIndex) {
+  const handSize = distanceBetween(landmarks[0], landmarks[9]) || 0.0001;
+  const pinchRatio = distanceBetween(landmarks[4], landmarks[8]) / handSize;
+  // 화면이 거울이라 x를 뒤집어서 손이 움직인 방향과 모델 회전 방향을 맞춘다
+  const rawPoint = {
+    x: 1 - (landmarks[4].x + landmarks[8].x) / 2,
+    y: (landmarks[4].y + landmarks[8].y) / 2
+  };
+  const state = handGrabState.get(handIndex) ?? {
+    pinching: false, closedFrameCount: 0, openFrameCount: 0,
+    smoothedPoint: { ...rawPoint }, anchorPoint: null
+  };
+  // 지수 이동 평균으로 떨림 줄이기
+  state.smoothedPoint.x += (rawPoint.x - state.smoothedPoint.x) * pointSmoothingFactor;
+  state.smoothedPoint.y += (rawPoint.y - state.smoothedPoint.y) * pointSmoothingFactor;
+
+  const looksClosed = state.pinching ? pinchRatio < pinchReleaseRatio : pinchRatio < pinchStartRatio;
+  if (looksClosed) { state.closedFrameCount++; state.openFrameCount = 0; }
+  else { state.openFrameCount++; state.closedFrameCount = 0; }
+  const wasPinching = state.pinching;
+  if (!state.pinching && state.closedFrameCount >= pinchStartFrames) state.pinching = true;
+  if (state.pinching && state.openFrameCount >= pinchReleaseFrames) state.pinching = false;
+  if (state.pinching && !wasPinching) state.anchorPoint = { ...state.smoothedPoint };
+  if (!state.pinching) state.anchorPoint = null;
+  handGrabState.set(handIndex, state);
+  return state;
+}
+
+function interpretGestures(landmarkSets) {
+  const hands = landmarkSets.map(readHand);
+  for (const handIndex of [...handGrabState.keys()]) if (handIndex >= hands.length) handGrabState.delete(handIndex);
+
+  const pinchingHands = hands.filter(hand => hand.pinching);
+  if (hands.length === 0) {
+    twoHandStart = null;
+    setGesture('손 없음', false);
+    return;
+  }
+  if (pinchingHands.length >= 2) {
+    const currentDistance = distanceBetween(pinchingHands[0].smoothedPoint, pinchingHands[1].smoothedPoint) || 0.0001;
+    if (!twoHandStart) twoHandStart = { distance: currentDistance, scale: modelState.scale };
+    const distanceRatio = currentDistance / twoHandStart.distance;
+    if (Math.abs(distanceRatio - 1) > zoomDeadZone) {
+      setScale(twoHandStart.scale * Math.pow(distanceRatio, zoomExponent));
+    }
+    modelState.velocityX = 0; modelState.velocityY = 0;
+    pinchingHands.forEach(hand => { hand.anchorPoint = { ...hand.smoothedPoint }; });
+    setGesture('양손으로 잡음: 벌리면 확대, 모으면 축소', true);
+    return;
+  }
+  twoHandStart = null;
+  if (pinchingHands.length === 1) {
+    const hand = pinchingHands[0];
+    const deltaX = hand.smoothedPoint.x - hand.anchorPoint.x;
+    const deltaY = hand.smoothedPoint.y - hand.anchorPoint.y;
+    if (Math.hypot(deltaX, deltaY) > rotationDeadZone) {
+      applyRotationDelta(deltaX, deltaY, currentHandRotationSensitivity());
+      modelState.velocityX *= 0.5; modelState.velocityY *= 0.5;
+      hand.anchorPoint = { ...hand.smoothedPoint };
+    }
+    setGesture('잡음: 손을 옆이나 위아래로 움직여 회전', true);
+    return;
+  }
+  setGesture('손 펴짐: 놓은 상태', false);
+}
+
+
+// ---------- 펼친 손 방식 (영상 방식) ----------
+const openHandState = new Map(); // 'rotateHand' | 'anchorHand' -> 상태
+const fingerJoints = [[8, 6], [12, 10], [16, 14], [20, 18]]; // [끝, 둘째 마디]
+const openHandFrames = 3;          // 연속 프레임 수만큼 같은 손 모양이어야 바뀐다
+const angleSmoothingFactor = 0.4;
+const wristAngleDeadZone = 0.015;  // 라디안, 이보다 작은 손목 움직임은 무시
+const wristRotationGain = 1.3;     // 손목 각도 1라디안당 모델 회전량 (감도 슬라이더가 곱해진다)
+const anchorMoveGain = 7;
+const anchorZoomDeadZone = 0.05;
+
+function countExtendedFingers(points) {
+  const wrist = points[0];
+  let extended = 0;
+  for (const [tipIndex, jointIndex] of fingerJoints) {
+    if (distance3(points[tipIndex], wrist) > distance3(points[jointIndex], wrist) * 1.15) extended++;
+  }
+  // 엄지: 끝이 새끼 손가락 뿌리에서 충분히 멀면 펴진 것
+  if (distance3(points[4], points[17]) > distance3(points[3], points[17]) * 1.1) extended++;
+  return extended;
+}
+function distance3(firstPoint, secondPoint) {
+  return Math.hypot(firstPoint.x - secondPoint.x, firstPoint.y - secondPoint.y, firstPoint.z - secondPoint.z);
+}
+function subtract3(firstPoint, secondPoint) {
+  return { x: firstPoint.x - secondPoint.x, y: firstPoint.y - secondPoint.y, z: firstPoint.z - secondPoint.z };
+}
+function cross3(firstVector, secondVector) {
+  return {
+    x: firstVector.y * secondVector.z - firstVector.z * secondVector.y,
+    y: firstVector.z * secondVector.x - firstVector.x * secondVector.z,
+    z: firstVector.x * secondVector.y - firstVector.y * secondVector.x
+  };
+}
+function wrapAngle(angle) {
+  while (angle > Math.PI) angle -= Math.PI * 2;
+  while (angle < -Math.PI) angle += Math.PI * 2;
+  return angle;
+}
+
+// 화면(거울) 기준 좌표로 바꾸고, 가로세로 비율을 맞춘다
+function toScreenPoints(landmarks) {
+  const aspectRatio = (video.videoWidth || 4) / (video.videoHeight || 3);
+  return landmarks.map(point => ({ x: (1 - point.x) * aspectRatio, y: point.y, z: point.z * aspectRatio }));
+}
+
+// 손 모양(펼침/주먹)과 손 방향(손바닥 법선, 손목→중지 뿌리 각도)을 읽는다
+function readOpenHand(role, points) {
+  const state = openHandState.get(role) ?? {
+    shape: 'unknown', candidateShape: 'unknown', candidateFrames: 0,
+    smoothedNormal: null, smoothedRoll: null, previousYaw: null, previousPitch: null, previousRoll: null,
+    smoothedCenter: null, anchorCenter: null, anchorSize: null, anchorScale: null
+  };
+  const extendedFingers = countExtendedFingers(points);
+  const observedShape = extendedFingers >= 4 ? 'open' : extendedFingers <= 1 ? 'fist' : state.shape;
+  if (observedShape === state.candidateShape) state.candidateFrames++;
+  else { state.candidateShape = observedShape; state.candidateFrames = 1; }
+  if (state.candidateFrames >= openHandFrames) state.shape = state.candidateShape;
+
+  const palmNormal = cross3(subtract3(points[5], points[0]), subtract3(points[17], points[0]));
+  const normalLength = Math.hypot(palmNormal.x, palmNormal.y, palmNormal.z) || 1;
+  const unitNormal = { x: palmNormal.x / normalLength, y: palmNormal.y / normalLength, z: palmNormal.z / normalLength };
+  if (!state.smoothedNormal) state.smoothedNormal = { ...unitNormal };
+  for (const axis of ['x', 'y', 'z']) state.smoothedNormal[axis] += (unitNormal[axis] - state.smoothedNormal[axis]) * angleSmoothingFactor;
+
+  const rollAngle = Math.atan2(points[9].x - points[0].x, -(points[9].y - points[0].y));
+  state.smoothedRoll = state.smoothedRoll === null ? rollAngle : state.smoothedRoll + wrapAngle(rollAngle - state.smoothedRoll) * angleSmoothingFactor;
+
+  const center = { x: points[9].x, y: points[9].y };
+  if (!state.smoothedCenter) state.smoothedCenter = { ...center };
+  state.smoothedCenter.x += (center.x - state.smoothedCenter.x) * 0.35;
+  state.smoothedCenter.y += (center.y - state.smoothedCenter.y) * 0.35;
+  state.handSize = Math.hypot(points[9].x - points[0].x, points[9].y - points[0].y);
+
+  openHandState.set(role, state);
+  return state;
+}
+
+function applyWristRotation(state) {
+  const yaw = Math.atan2(state.smoothedNormal.x, state.smoothedNormal.z);
+  const pitch = Math.atan2(state.smoothedNormal.y, state.smoothedNormal.z);
+  const roll = state.smoothedRoll;
+  if (state.previousYaw === null) {
+    state.previousYaw = yaw; state.previousPitch = pitch; state.previousRoll = roll;
+    return;
+  }
+  const deltaYaw = wrapAngle(yaw - state.previousYaw);
+  const deltaPitch = wrapAngle(pitch - state.previousPitch);
+  const deltaRoll = wrapAngle(roll - state.previousRoll);
+  const gain = wristRotationGain * Number(sensitivitySlider.value);
+  const rotationY = Math.abs(deltaYaw) > wristAngleDeadZone ? -deltaYaw * gain : 0;
+  const rotationX = Math.abs(deltaPitch) > wristAngleDeadZone ? deltaPitch * gain : 0;
+  const rotationZ = Math.abs(deltaRoll) > wristAngleDeadZone ? -deltaRoll * gain : 0;
+  modelState.rotationY += rotationY;
+  modelState.rotationX += rotationX;
+  modelState.rotationZ += rotationZ;
+  // 휙 비틀면 그 속도가 남아 계속 돈다
+  modelState.velocityY = rotationY; modelState.velocityX = rotationX; modelState.velocityZ = rotationZ;
+  state.previousYaw = yaw; state.previousPitch = pitch; state.previousRoll = roll;
+}
+
+function applyAnchorHand(state) {
+  if (!state.anchorCenter) {
+    state.anchorCenter = { ...state.smoothedCenter };
+    state.anchorSize = state.handSize;
+    state.anchorScale = modelState.scale;
+    return;
+  }
+  const deltaX = state.smoothedCenter.x - state.anchorCenter.x;
+  const deltaY = state.smoothedCenter.y - state.anchorCenter.y;
+  if (Math.hypot(deltaX, deltaY) > 0.008) {
+    modelState.positionX = Math.max(-3, Math.min(3, modelState.positionX + deltaX * anchorMoveGain));
+    modelState.positionY = Math.max(-2.5, Math.min(2.5, modelState.positionY - deltaY * anchorMoveGain));
+    state.anchorCenter = { ...state.smoothedCenter };
+  }
+  const sizeRatio = state.handSize / (state.anchorSize || state.handSize);
+  if (Math.abs(sizeRatio - 1) > anchorZoomDeadZone) setScale(state.anchorScale * sizeRatio);
+}
+
+function interpretOpenHandGestures(landmarkSets) {
+  // 화면에서 오른쪽에 있는 손 = 오른손(회전), 왼쪽 손 = 왼손(기준)
+  const handsOnScreen = landmarkSets.map(toScreenPoints)
+    .map(points => ({ points, centerX: points[0].x }))
+    .sort((firstHand, secondHand) => firstHand.centerX - secondHand.centerX);
+  let rotateHand = null, anchorHand = null;
+  if (handsOnScreen.length >= 2) { anchorHand = handsOnScreen[0]; rotateHand = handsOnScreen[1]; }
+  else if (handsOnScreen.length === 1) rotateHand = handsOnScreen[0];
+
+  const rotateState = rotateHand ? readOpenHand('rotateHand', rotateHand.points) : null;
+  const anchorState = anchorHand ? readOpenHand('anchorHand', anchorHand.points) : null;
+  if (!rotateHand) openHandState.delete('rotateHand');
+  if (!anchorHand) openHandState.delete('anchorHand');
+
+  const labels = [];
+  let active = false;
+  if (rotateState) {
+    if (rotateState.shape === 'open') {
+      applyWristRotation(rotateState);
+      labels.push('오른손: 손목으로 회전');
+      active = true;
+    } else {
+      rotateState.previousYaw = null;
+      if (rotateState.shape === 'fist') {
+        modelState.velocityX = 0; modelState.velocityY = 0; modelState.velocityZ = 0;
+        labels.push('오른손 주먹: 멈춤');
+      } else labels.push('오른손: 다섯 손가락을 펴');
+    }
+  }
+  if (anchorState) {
+    if (anchorState.shape === 'open') {
+      applyAnchorHand(anchorState);
+      labels.push('왼손: 기준, 이동·확대');
+      active = true;
+    } else {
+      anchorState.anchorCenter = null;
+      labels.push(anchorState.shape === 'fist' ? '왼손 주먹: 고정' : '왼손: 다섯 손가락을 펴');
+    }
+  }
+  if (!labels.length) labels.push('손 없음: 두 손을 펴서 들어');
+  setGesture(labels.join(' · '), active);
+}
+
+function rotateHandIsHolding() {
+  const rotateState = openHandState.get('rotateHand');
+  return Boolean(rotateState && rotateState.shape === 'open' && rotateState.previousYaw !== null);
+}
+
+
+// ---------- 영상 자막 방식 ----------
+// 자막 순서: 한 손으로 잡아 여러 방향 회전 → 다른 손을 넣어 확대·축소 → 이동 → 돌려서 던지고 잡기
+const trackedHands = [];          // 프레임 사이에 같은 손을 이어 주는 목록
+let twoHandGrab = null;
+const grabFrames = 2;
+const releaseFrames = 3;
+const grabRotationGain = 3;       // 손 이동량 1(화면 높이 기준)당 회전 라디안 (감도 슬라이더가 곱해진다)
+const grabRollGain = 1;           // 손목 비틀기 1라디안당 회전
+const grabMoveDeadZone = 0.004;
+const spinStartSpeed = 0.012;     // 놓는 순간 프레임당 회전 속도가 이보다 크면 계속 돈다
+const spinDecay = 0.985;
+
+function pinchRatioOf(points) {
+  const handSize = Math.hypot(points[9].x - points[0].x, points[9].y - points[0].y) || 0.0001;
+  return Math.hypot(points[4].x - points[8].x, points[4].y - points[8].y) / handSize;
+}
+
+function matchTrackedHands(handPointSets) {
+  const unused = new Set(trackedHands);
+  const matched = handPointSets.map(points => {
+    const center = { x: points[9].x, y: points[9].y };
+    let best = null, bestDistance = 0.35;
+    for (const hand of unused) {
+      const gap = Math.hypot(hand.center.x - center.x, hand.center.y - center.y);
+      if (gap < bestDistance) { best = hand; bestDistance = gap; }
+    }
+    if (best) unused.delete(best);
+    const hand = best ?? { closed: false, closedCount: 0, openCount: 0, center: { ...center }, previousCenter: null, roll: null, previousRoll: null };
+    hand.points = points;
+    hand.center.x += (center.x - hand.center.x) * 0.4;
+    hand.center.y += (center.y - hand.center.y) * 0.4;
+    const roll = Math.atan2(points[9].x - points[0].x, -(points[9].y - points[0].y));
+    hand.roll = hand.roll === null ? roll : hand.roll + wrapAngle(roll - hand.roll) * 0.4;
+    return hand;
+  });
+  trackedHands.length = 0;
+  trackedHands.push(...matched);
+  return matched;
+}
+
+function updateGrip(hand) {
+  const extendedFingers = countExtendedFingers(hand.points);
+  const pinchRatio = pinchRatioOf(hand.points);
+  const looksClosed = extendedFingers <= 1 || pinchRatio < (hand.closed ? 0.55 : 0.35);
+  const looksOpen = extendedFingers >= 3 && pinchRatio > 0.55;
+  if (looksClosed) { hand.closedCount++; hand.openCount = 0; }
+  else if (looksOpen) { hand.openCount++; hand.closedCount = 0; }
+  const wasClosed = hand.closed;
+  if (!hand.closed && hand.closedCount >= grabFrames) hand.closed = true;
+  if (hand.closed && hand.openCount >= releaseFrames) hand.closed = false;
+  hand.justGrabbed = hand.closed && !wasClosed;
+  hand.justReleased = !hand.closed && wasClosed;
+}
+
+function interpretSubtitleGestures(landmarkSets) {
+  const hands = matchTrackedHands(landmarkSets.map(toScreenPoints));
+  hands.forEach(updateGrip);
+  const closedHands = hands.filter(hand => hand.closed);
+
+  // 잡는 순간 = catch: 돌던 회전을 바로 멈춘다
+  if (hands.some(hand => hand.justGrabbed)) {
+    modelState.velocityX = 0; modelState.velocityY = 0; modelState.velocityZ = 0;
+  }
+
+  if (closedHands.length >= 2) {
+    const [firstHand, secondHand] = closedHands;
+    const handDistance = Math.hypot(firstHand.center.x - secondHand.center.x, firstHand.center.y - secondHand.center.y) || 0.0001;
+    const middle = { x: (firstHand.center.x + secondHand.center.x) / 2, y: (firstHand.center.y + secondHand.center.y) / 2 };
+    if (!twoHandGrab) {
+      twoHandGrab = { distance: handDistance, middle, scale: modelState.scale, positionX: modelState.positionX, positionY: modelState.positionY };
+    }
+    const distanceRatio = handDistance / twoHandGrab.distance;
+    if (Math.abs(distanceRatio - 1) > 0.03) setScale(twoHandGrab.scale * distanceRatio);
+    modelState.positionX = Math.max(-3, Math.min(3, twoHandGrab.positionX + (middle.x - twoHandGrab.middle.x) * 6));
+    modelState.positionY = Math.max(-2.5, Math.min(2.5, twoHandGrab.positionY - (middle.y - twoHandGrab.middle.y) * 6));
+    hands.forEach(hand => { hand.previousCenter = null; hand.previousRoll = null; });
+    setGesture('두 손으로 잡음: 벌리면 확대, 같이 옮기면 이동', true);
+    return;
+  }
+  twoHandGrab = null;
+
+  if (closedHands.length === 1) {
+    const hand = closedHands[0];
+    if (hand.previousCenter) {
+      const deltaX = hand.center.x - hand.previousCenter.x;
+      const deltaY = hand.center.y - hand.previousCenter.y;
+      const deltaRoll = wrapAngle(hand.roll - hand.previousRoll);
+      const gain = grabRotationGain * Number(sensitivitySlider.value);
+      const rotationY = Math.abs(deltaX) > grabMoveDeadZone ? deltaX * gain : 0;
+      const rotationX = Math.abs(deltaY) > grabMoveDeadZone ? deltaY * gain : 0;
+      const rotationZ = Math.abs(deltaRoll) > 0.015 ? -deltaRoll * grabRollGain : 0;
+      modelState.rotationY += rotationY;
+      modelState.rotationX += rotationX;
+      modelState.rotationZ += rotationZ;
+      // 놓을 때 쓸 속도: 최근 움직임의 평균
+      modelState.velocityY = modelState.velocityY * 0.5 + rotationY * 0.5;
+      modelState.velocityX = modelState.velocityX * 0.5 + rotationX * 0.5;
+      modelState.velocityZ = modelState.velocityZ * 0.5 + rotationZ * 0.5;
+    }
+    hand.previousCenter = { ...hand.center };
+    hand.previousRoll = hand.roll;
+    setGesture('잡음: 움직이면 회전, 휙 놓으면 돌아간다', true);
+    return;
+  }
+
+  // 놓은 순간: 빠르게 움직이고 있었으면 계속 돌고(spin), 아니면 그 자리에 둔다
+  if (hands.some(hand => hand.justReleased)) {
+    const speed = Math.hypot(modelState.velocityX, modelState.velocityY, modelState.velocityZ);
+    if (speed < spinStartSpeed) { modelState.velocityX = 0; modelState.velocityY = 0; modelState.velocityZ = 0; }
+  }
+  hands.forEach(hand => { hand.previousCenter = null; hand.previousRoll = null; });
+  const spinning = Math.hypot(modelState.velocityX, modelState.velocityY, modelState.velocityZ) > 0.002;
+  if (!hands.length) setGesture(spinning ? '도는 중: 손을 쥐면 잡힌다' : '손 없음: 손을 보여 줘', false);
+  else setGesture(spinning ? '도는 중: 손을 쥐면 잡힌다' : '손 펴짐: 쥐면 잡는다', false);
+}
+
+function drawLandmarks(landmarkSets) {
+  if (video.videoWidth && (landmarkCanvas.width !== video.videoWidth || landmarkCanvas.height !== video.videoHeight)) {
+    landmarkCanvas.width = video.videoWidth;
+    landmarkCanvas.height = video.videoHeight;
+  }
+  const width = landmarkCanvas.width, height = landmarkCanvas.height;
+  landmarkContext.clearRect(0, 0, width, height);
+  landmarkSets.forEach((landmarks, handIndex) => {
+    const mode = gestureModeSelect.value;
+    const pinching = mode === 'pinch' ? handGrabState.get(handIndex)?.pinching
+      : mode === 'subtitle' ? trackedHands.some(hand => hand.closed && Math.abs(hand.points[0].y - landmarks[0].y) < 1e-9)
+      : countExtendedFingers(landmarks) >= 4;
+    landmarkContext.strokeStyle = pinching ? '#ff8fa3' : 'rgba(230,245,255,.85)';
+    landmarkContext.lineWidth = Math.max(3, width / 220);
+    landmarkContext.beginPath();
+    for (const [fromIndex, toIndex] of handConnections) {
+      landmarkContext.moveTo(landmarks[fromIndex].x * width, landmarks[fromIndex].y * height);
+      landmarkContext.lineTo(landmarks[toIndex].x * width, landmarks[toIndex].y * height);
+    }
+    landmarkContext.stroke();
+    landmarkContext.fillStyle = '#b9a3d6';
+    for (const point of landmarks) {
+      landmarkContext.beginPath();
+      landmarkContext.arc(point.x * width, point.y * height, Math.max(4, width / 160), 0, Math.PI * 2);
+      landmarkContext.fill();
+    }
+  });
+}
+
+function trackHands() {
+  if (!mediaStream || !handLandmarker || !video.videoWidth || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const result = handLandmarker.detectForVideo(video, performance.now());
+  if (gestureModeSelect.value === 'subtitle') interpretSubtitleGestures(result.landmarks);
+  else if (gestureModeSelect.value === 'openHand') interpretOpenHandGestures(result.landmarks);
+  else interpretGestures(result.landmarks);
+  drawLandmarks(result.landmarks);
+  handCountElement.textContent = String(result.landmarks.length);
+  frameCounter++;
+}
+
+// ---------- 매 프레임 ----------
+function animate() {
+  trackHands();
+  const mode = gestureModeSelect.value;
+  const anyHandGrabbing = mode === 'pinch' ? [...handGrabState.values()].some(state => state.pinching)
+    : mode === 'subtitle' ? trackedHands.some(hand => hand.closed)
+    : rotateHandIsHolding();
+  const velocityDecay = mode === 'subtitle' ? spinDecay : 0.96;
+  if (!pointerDragging && !anyHandGrabbing) {
+    modelState.rotationY += modelState.velocityY * 0.6;
+    modelState.rotationX += modelState.velocityX * 0.6;
+    modelState.rotationZ += modelState.velocityZ * 0.6;
+    if (gestureModeSelect.value === 'pinch') modelState.rotationX = Math.max(-1.4, Math.min(1.4, modelState.rotationX));
+    modelState.velocityY *= velocityDecay;
+    modelState.velocityX *= velocityDecay;
+    modelState.velocityZ *= velocityDecay;
+  }
+  pivot.rotation.x += (modelState.rotationX - pivot.rotation.x) * 0.25;
+  pivot.rotation.y += (modelState.rotationY - pivot.rotation.y) * 0.25;
+  pivot.rotation.z += (modelState.rotationZ - pivot.rotation.z) * 0.25;
+  pivot.position.x += (modelState.positionX - pivot.position.x) * 0.2;
+  pivot.position.y += (modelState.positionY - pivot.position.y) * 0.2;
+  const currentScale = pivot.scale.x + (modelState.scale - pivot.scale.x) * 0.2;
+  pivot.scale.setScalar(currentScale);
+  renderer.render(scene, camera);
+
+  const now = performance.now();
+  if (now - lastFramesPerSecondTime >= 1000) {
+    framesPerSecondElement.textContent = mediaStream ? String(Math.round(frameCounter * 1000 / (now - lastFramesPerSecondTime))) : '0';
+    frameCounter = 0;
+    lastFramesPerSecondTime = now;
+  }
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+startButton.addEventListener('click', startCamera);
+stopButton.addEventListener('click', stopCamera);
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
